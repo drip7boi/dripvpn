@@ -50,7 +50,7 @@ aws_node.sh — AWS EC2 预检与主机调优助手
 
 动作（默认 --check）：
   --check              只检查系统、架构、BBR、Docker 与部署提示
-  --install-prereqs    安装 curl/jq/lsof/openssl/iproute 等依赖
+  --install-prereqs    安装 curl/jq/lsof/openssl/iproute2 等依赖
   --install-docker     使用发行版软件源安装并启动 Docker
   --tune               写入并应用独立的 AWS sysctl 调优文件
   --all                依次执行依赖安装、Docker 安装、sysctl 调优并复核
@@ -228,7 +228,7 @@ install_prereqs() {
     load_os
     [[ "${PKG_FAMILY}" != "unknown" && "${#PKG_INSTALL[@]}" -gt 0 ]] || die "无法为 ${OS_NAME} 选择软件包管理器"
 
-    local packages=(ca-certificates curl jq lsof openssl iproute)
+    local packages=(ca-certificates curl jq lsof openssl iproute2)
     if [[ "${PKG_FAMILY}" == "apt" ]]; then
         run "${PKG_UPDATE[@]}"
     elif [[ "${PKG_FAMILY}" == "dnf" || "${PKG_FAMILY}" == "yum" ]]; then
