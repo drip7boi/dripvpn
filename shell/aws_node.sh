@@ -248,7 +248,11 @@ install_docker() {
         if [[ "${PKG_FAMILY}" == "apt" ]]; then
             run "${PKG_UPDATE[@]}"
         fi
-        run "${PKG_INSTALL[@]}" docker
+        if [[ "${PKG_FAMILY}" == "apt" ]]; then
+            run "${PKG_INSTALL[@]}" docker.io
+        else
+            run "${PKG_INSTALL[@]}" docker
+        fi
     fi
 
     if command -v systemctl >/dev/null 2>&1; then
