@@ -1,0 +1,37 @@
+name: Shell checks
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - 'codex/**'
+
+permissions:
+  contents: read
+
+jobs:
+  shell-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Bash syntax
+        run: bash -n install.sh shell/*.sh
+
+      - name: Shellcheck AWS helper
+        run: shellcheck --severity=error shell/aws_node.sh
+
+      - name: Smoke test help and dry-run paths
+        run: |
+          bash shell/aws_node.sh --help
+          bash shell/aws_node.sh --check --skip-docker --node-port 443 --node-protocol tcp
+          bash shell/aws_node.sh --tune --skip-docker --dry-run
+          bash shell/docker_reality.sh --help
+          bash shell/docker_reality_en.sh --help
+          ! bash shell/docker_reality.sh --data-dir / --help
+          ! V2RAY_AGENT_XRAY_IMAGE='ghcr.io/example/xray bad' bash shell/docker_reality.sh --skip-self-install --non-interactive --generate-only --install-mode vision --port 443

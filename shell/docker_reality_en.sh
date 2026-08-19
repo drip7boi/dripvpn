@@ -52,6 +52,7 @@ resolvedSubscribePort=""
 # QA override: set V2RAY_AGENT_FORCE_NO_DOCKER=1 to skip Docker check in tests
 # ---------------------------------------------------------------------------
 forceNoDocker="${V2RAY_AGENT_FORCE_NO_DOCKER:-0}"
+xrayImage="${V2RAY_AGENT_XRAY_IMAGE:-ghcr.io/xtls/xray-core:26.5.9}"
 
 # ---------------------------------------------------------------------------
 # showHelp — print usage and exit
@@ -97,6 +98,8 @@ showHelp() {
     echoContent "yellow" "QA / Testing:"
     echoContent "white" "  V2RAY_AGENT_FORCE_NO_DOCKER=1  Skip Docker availability check (test environments)"
     echoContent "white" "  --data-dir /tmp/v2ray-agent/docker  Example path override for isolated verification"
+    echoContent "white" "  V2RAY_AGENT_XRAY_IMAGE=...       Override the pinned Xray image tag"
+    echoContent "white" "  V2RAY_AGENT_REFRESH_IMAGES=1     Refresh an already cached image before start"
     exit "${1:-0}"
 }
 
@@ -114,10 +117,17 @@ jsonEscape() {
 # validateDataDirPath — reject obviously unsafe data-dir path forms (for root-run scenarios).
 validateDataDirPath() {
     local path="$1"
-    if [[ -z "${path}" || "${path}" != /* || "${path}" == *:* ]]; then
+    if [[ -z "${path}" || "${path}" != /* || "${path}" == *:* || "${path}" == *"/.."* || "${path}" == *"/."* ]]; then
         echoContent "red" "--data-dir must be an absolute path without colons"
         exit 1
     fi
+
+    case "${path%/}" in
+    "" | / | /etc | /usr | /var | /home | /root | /etc/v2ray-agent)
+        echoContent "red" "--data-dir cannot point to a system directory: ${path}"
+        exit 1
+        ;;
+    esac
 
     if [[ -e "${path}" && -L "${path}" ]]; then
         echoContent "red" "--data-dir must not be a symbolic link: ${path}"
@@ -513,13 +523,17 @@ server {
 }
 EOF
 
-    docker pull "${nginxImage}" >/dev/null 2>&1 || true
+    ensureImageAvailable "${nginxImage}" || exit 1
     if docker ps -a --filter "name=^/${containerName}$" --format '{{.Names}}' | grep -q "^${containerName}$"; then
         docker rm -f "${containerName}" >/dev/null 2>&1 || true
     fi
     if ! docker run -d \
         --name "${containerName}" \
         --restart unless-stopped \
+        --security-opt no-new-privileges:true \
+        --pids-limit 128 \
+        --log-opt max-size=10m \
+        --log-opt max-file=3 \
         -p "${activePort}:80" \
         -v "${dataDir%/}:/usr/share/nginx/html:ro" \
         -v "${nginxConfig}:/etc/nginx/conf.d/default.conf:ro" \
@@ -772,6 +786,60 @@ checkEnvironment() {
     fi
 }
 
+validateImageReference() {
+    [[ "${xrayImage}" =~ ^[A-Za-z0-9./:_@-]+$ ]] || {
+        echoContent "red" "Xray image reference contains unsupported characters: ${xrayImage}"
+        exit 1
+    }
+}
+
+ensureImageAvailable() {
+    local image="$1"
+    if docker image inspect "${image}" >/dev/null 2>&1; then
+        if [[ "${V2RAY_AGENT_REFRESH_IMAGES:-0}" == "1" ]]; then
+            echoContent "white" "Refreshing Docker image ${image}"
+            docker pull "${image}" >/dev/null 2>&1 || {
+                echoContent "red" "Failed to refresh Docker image: ${image}"
+                return 1
+            }
+        fi
+        return 0
+    fi
+
+    echoContent "white" "Pulling Docker image ${image}"
+    docker pull "${image}" >/dev/null 2>&1 || {
+        echoContent "red" "Failed to pull Docker image: ${image}"
+        return 1
+    }
+}
+
+safeCreateShortcut() {
+    local linkPath="$1"
+    local targetPath="$2"
+    if [[ -L "${linkPath}" ]]; then
+        if [[ "$(readlink -f "${linkPath}" 2>/dev/null || true)" == "${targetPath}" ]]; then
+            rm -f "${linkPath}"
+        else
+            echoContent "yellow" "Keeping a shortcut that does not belong to this script: ${linkPath}"
+            return 0
+        fi
+    elif [[ -e "${linkPath}" ]]; then
+        echoContent "yellow" "Keeping an existing file; not overwriting: ${linkPath}"
+        return 0
+    fi
+    ln -s "${targetPath}" "${linkPath}"
+    chmod 700 "${linkPath}"
+    return 0
+}
+
+safeRemoveShortcut() {
+    local linkPath="$1"
+    local targetPath="$2"
+    if [[ -L "${linkPath}" && "$(readlink -f "${linkPath}" 2>/dev/null || true)" == "${targetPath}" ]]; then
+        rm -f "${linkPath}"
+    fi
+}
+
 # selfInstallShortcut — mirror install.sh aliasInstall behavior for this standalone script and create the vasmad shortcut.
 selfInstallShortcut() {
     local targetScript="/etc/v2ray-agent/docker_reality_en.sh"
@@ -803,17 +871,11 @@ selfInstallShortcut() {
 
     if [[ -f "${targetScript}" ]]; then
         if [[ -d "/usr/bin/" ]]; then
-            rm -f /usr/bin/vasmad
-            ln -s "${targetScript}" /usr/bin/vasmad
-            chmod 700 /usr/bin/vasmad
-            shortcutCreated="true"
+            safeCreateShortcut /usr/bin/vasmad "${targetScript}" && [[ -L /usr/bin/vasmad ]] && shortcutCreated="true"
         fi
 
         if [[ -d "/usr/sbin/" ]]; then
-            rm -f /usr/sbin/vasmad
-            ln -s "${targetScript}" /usr/sbin/vasmad
-            chmod 700 /usr/sbin/vasmad
-            shortcutCreated="true"
+            safeCreateShortcut /usr/sbin/vasmad "${targetScript}" && [[ -L /usr/sbin/vasmad ]] && shortcutCreated="true"
         fi
     fi
 
@@ -915,7 +977,7 @@ _promptDockerInstall() {
 # ---------------------------------------------------------------------------
 xrayImagePreflight() {
     local configFile="$1"
-    local xrayImage="ghcr.io/xtls/xray-core:26.5.9"
+    local image="${xrayImage}"
 
     if [[ -z "${configFile}" ]]; then
         echoContent "red" "xrayImagePreflight: config file path is required"
@@ -928,13 +990,13 @@ xrayImagePreflight() {
     fi
 
     echoContent "white" "Pulling Xray image ${xrayImage} (if not cached)..."
-    docker pull "${xrayImage}" >/dev/null 2>&1 || true
+    ensureImageAvailable "${image}" || return 1
 
-    echoContent "white" "Validating config: docker run --rm --user root -v \"${configFile}:/usr/local/etc/xray/config.json:ro\" ${xrayImage} run -test -c /usr/local/etc/xray/config.json"
+    echoContent "white" "Validating config: docker run --rm --user root -v \"${configFile}:/usr/local/etc/xray/config.json:ro\" ${image} run -test -c /usr/local/etc/xray/config.json"
     if docker run --rm \
         --user root \
         -v "${configFile}:/usr/local/etc/xray/config.json:ro" \
-        "${xrayImage}" \
+        "${image}" \
         run -test -c /usr/local/etc/xray/config.json; then
         echoContent "green" "Xray config validation passed"
         return 0
@@ -1140,7 +1202,7 @@ deriveEmail() {
 # _xrayDockerRuntime — return the docker-run command prefix for the Xray image.
 # This is the pre-checked runtime path used in value generation (no host binary assumed).
 _xrayDockerRuntime() {
-    printf '%s' "docker run --rm ghcr.io/xtls/xray-core:26.5.9"
+    printf '%s' "docker run --rm ${xrayImage}"
 }
 
 # loadPersistedSummaryIfPresent — optionally read and validate client-summary.txt.
@@ -1588,8 +1650,8 @@ uninstallDockerReality() {
     rm -rf "${dataDir%/}" >/dev/null 2>&1 || true
     echoContent "green" " ---> Docker Reality data directory removed"
 
-    rm -rf /usr/bin/vasmad >/dev/null 2>&1 || true
-    rm -rf /usr/sbin/vasmad >/dev/null 2>&1 || true
+    safeRemoveShortcut /usr/bin/vasmad "${installedScript}"
+    safeRemoveShortcut /usr/sbin/vasmad "${installedScript}"
     echoContent "green" " ---> Shortcut removed"
 
     if [[ -f "${installedScript}" ]]; then
@@ -2258,7 +2320,7 @@ EOF
 # startContainer — validate config, remove existing container, and recreate.
 # Uses config under dataDir; called after generateConfig or directly in --start-only mode.
 startContainer() {
-    local xrayImage="ghcr.io/xtls/xray-core:26.5.9"
+    local image="${xrayImage}"
     local containerName="v2ray-agent-docker"
 
     # Strip trailing slash for consistent path concatenation
@@ -2275,13 +2337,13 @@ startContainer() {
 
     # --- Validate config using directory mount ---
     echoContent "white" "Pulling Xray image ${xrayImage} (if not cached)..."
-    docker pull "${xrayImage}" >/dev/null 2>&1 || true
+    ensureImageAvailable "${image}" || exit 1
 
     echoContent "white" "Validating config with Xray image (directory mount)..."
     if ! docker run --rm \
         --user root \
         -v "${dataDir}:/usr/local/etc/xray:ro" \
-        "${xrayImage}" \
+        "${image}" \
         run -test -c /usr/local/etc/xray/config.json; then
         echoContent "red" "Xray config validation failed — container will not be started"
         exit 1
@@ -2327,9 +2389,16 @@ startContainer() {
         --name "${containerName}" \
         --restart unless-stopped \
         --user root \
+        --cap-drop=ALL \
+        --cap-add=NET_BIND_SERVICE \
+        --security-opt no-new-privileges:true \
+        --pids-limit 256 \
+        --ulimit nofile=1048576:1048576 \
+        --log-opt max-size=10m \
+        --log-opt max-file=3 \
         "${portArgs[@]}" \
         -v "${dataDir}:/usr/local/etc/xray:ro" \
-        "${xrayImage}" \
+        "${image}" \
         run -c /usr/local/etc/xray/config.json; then
         echoContent "red" "Failed to start container ${containerName}"
         exit 1
@@ -2418,6 +2487,7 @@ showClientInfo() {
 # ---------------------------------------------------------------------------
 main() {
     parseCli "$@"
+    validateImageReference
 
     if [[ "${generateOnly}" == "1" && "${startOnly}" == "1" ]]; then
         echoContent "red" "--generate-only and --start-only are mutually exclusive"

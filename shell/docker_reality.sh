@@ -52,6 +52,7 @@ resolvedSubscribePort=""
 # QA 覆盖：设置 V2RAY_AGENT_FORCE_NO_DOCKER=1 可在测试中跳过 Docker 检查
 # ---------------------------------------------------------------------------
 forceNoDocker="${V2RAY_AGENT_FORCE_NO_DOCKER:-0}"
+xrayImage="${V2RAY_AGENT_XRAY_IMAGE:-ghcr.io/xtls/xray-core:26.5.9}"
 
 # ---------------------------------------------------------------------------
 # showHelp — 打印用法说明并退出
@@ -97,6 +98,8 @@ showHelp() {
     echoContent "yellow" "QA / 测试："
     echoContent "white" "  V2RAY_AGENT_FORCE_NO_DOCKER=1  跳过 Docker 可用性检查（测试环境）"
     echoContent "white" "  --data-dir /tmp/v2ray-agent/docker  隔离验证的路径覆盖示例"
+    echoContent "white" "  V2RAY_AGENT_XRAY_IMAGE=...       覆盖固定的 Xray 镜像标签"
+    echoContent "white" "  V2RAY_AGENT_REFRESH_IMAGES=1     启动前刷新已缓存的镜像标签"
     exit "${1:-0}"
 }
 
@@ -114,10 +117,17 @@ jsonEscape() {
 # validateDataDirPath — 拒绝明显不安全的 data-dir 路径形式（用于 root 运行场景）。
 validateDataDirPath() {
     local path="$1"
-    if [[ -z "${path}" || "${path}" != /* || "${path}" == *:* ]]; then
+    if [[ -z "${path}" || "${path}" != /* || "${path}" == *:* || "${path}" == *"/.."* || "${path}" == *"/."* ]]; then
         echoContent "red" "--data-dir 必须是不含冒号的绝对路径"
         exit 1
     fi
+
+    case "${path%/}" in
+    "" | / | /etc | /usr | /var | /home | /root | /etc/v2ray-agent)
+        echoContent "red" "--data-dir 不能指向系统目录：${path}"
+        exit 1
+        ;;
+    esac
 
     if [[ -e "${path}" && -L "${path}" ]]; then
         echoContent "red" "--data-dir 不能是符号链接：${path}"
@@ -515,13 +525,17 @@ server {
 }
 EOF
 
-    docker pull "${nginxImage}" >/dev/null 2>&1 || true
+    ensureImageAvailable "${nginxImage}" || exit 1
     if docker ps -a --filter "name=^/${containerName}$" --format '{{.Names}}' | grep -q "^${containerName}$"; then
         docker rm -f "${containerName}" >/dev/null 2>&1 || true
     fi
     if ! docker run -d \
         --name "${containerName}" \
         --restart unless-stopped \
+        --security-opt no-new-privileges:true \
+        --pids-limit 128 \
+        --log-opt max-size=10m \
+        --log-opt max-file=3 \
         -p "${activePort}:80" \
         -v "${dataDir%/}:/usr/share/nginx/html:ro" \
         -v "${nginxConfig}:/etc/nginx/conf.d/default.conf:ro" \
@@ -773,6 +787,60 @@ checkEnvironment() {
     fi
 }
 
+validateImageReference() {
+    [[ "${xrayImage}" =~ ^[A-Za-z0-9./:_@-]+$ ]] || {
+        echoContent "red" "Xray 镜像引用包含不允许的字符：${xrayImage}"
+        exit 1
+    }
+}
+
+ensureImageAvailable() {
+    local image="$1"
+    if docker image inspect "${image}" >/dev/null 2>&1; then
+        if [[ "${V2RAY_AGENT_REFRESH_IMAGES:-0}" == "1" ]]; then
+            echoContent "white" "正在刷新 Docker 镜像 ${image}"
+            docker pull "${image}" >/dev/null 2>&1 || {
+                echoContent "red" "刷新 Docker 镜像失败：${image}"
+                return 1
+            }
+        fi
+        return 0
+    fi
+
+    echoContent "white" "正在拉取 Docker 镜像 ${image}"
+    docker pull "${image}" >/dev/null 2>&1 || {
+        echoContent "red" "拉取 Docker 镜像失败：${image}"
+        return 1
+    }
+}
+
+safeCreateShortcut() {
+    local linkPath="$1"
+    local targetPath="$2"
+    if [[ -L "${linkPath}" ]]; then
+        if [[ "$(readlink -f "${linkPath}" 2>/dev/null || true)" == "${targetPath}" ]]; then
+            rm -f "${linkPath}"
+        else
+            echoContent "yellow" "已保留非本脚本的快捷方式：${linkPath}"
+            return 0
+        fi
+    elif [[ -e "${linkPath}" ]]; then
+        echoContent "yellow" "已保留现有文件，不覆盖：${linkPath}"
+        return 0
+    fi
+    ln -s "${targetPath}" "${linkPath}"
+    chmod 700 "${linkPath}"
+    return 0
+}
+
+safeRemoveShortcut() {
+    local linkPath="$1"
+    local targetPath="$2"
+    if [[ -L "${linkPath}" && "$(readlink -f "${linkPath}" 2>/dev/null || true)" == "${targetPath}" ]]; then
+        rm -f "${linkPath}"
+    fi
+}
+
 # selfInstallShortcut — 参考 install.sh 的 aliasInstall 逻辑，为本脚本创建稳定位置与 vasmad 快捷方式。
 selfInstallShortcut() {
     local targetScript="/etc/v2ray-agent/docker_reality.sh"
@@ -804,17 +872,11 @@ selfInstallShortcut() {
 
     if [[ -f "${targetScript}" ]]; then
         if [[ -d "/usr/bin/" ]]; then
-            rm -f /usr/bin/vasmad
-            ln -s "${targetScript}" /usr/bin/vasmad
-            chmod 700 /usr/bin/vasmad
-            shortcutCreated="true"
+            safeCreateShortcut /usr/bin/vasmad "${targetScript}" && [[ -L /usr/bin/vasmad ]] && shortcutCreated="true"
         fi
 
         if [[ -d "/usr/sbin/" ]]; then
-            rm -f /usr/sbin/vasmad
-            ln -s "${targetScript}" /usr/sbin/vasmad
-            chmod 700 /usr/sbin/vasmad
-            shortcutCreated="true"
+            safeCreateShortcut /usr/sbin/vasmad "${targetScript}" && [[ -L /usr/sbin/vasmad ]] && shortcutCreated="true"
         fi
     fi
 
@@ -916,7 +978,7 @@ _promptDockerInstall() {
 # ---------------------------------------------------------------------------
 xrayImagePreflight() {
     local configFile="$1"
-    local xrayImage="ghcr.io/xtls/xray-core:26.5.9"
+    local image="${xrayImage}"
 
     if [[ -z "${configFile}" ]]; then
         echoContent "red" "xrayImagePreflight：需要提供配置文件路径"
@@ -929,13 +991,13 @@ xrayImagePreflight() {
     fi
 
     echoContent "white" "正在拉取 Xray 镜像 ${xrayImage}（如未缓存）..."
-    docker pull "${xrayImage}" >/dev/null 2>&1 || true
+    ensureImageAvailable "${image}" || return 1
 
-    echoContent "white" "正在验证配置：docker run --rm --user root -v \"${configFile}:/usr/local/etc/xray/config.json:ro\" ${xrayImage} run -test -c /usr/local/etc/xray/config.json"
+    echoContent "white" "正在验证配置：docker run --rm --user root -v \"${configFile}:/usr/local/etc/xray/config.json:ro\" ${image} run -test -c /usr/local/etc/xray/config.json"
     if docker run --rm \
         --user root \
         -v "${configFile}:/usr/local/etc/xray/config.json:ro" \
-        "${xrayImage}" \
+        "${image}" \
         run -test -c /usr/local/etc/xray/config.json; then
         echoContent "green" "Xray 配置验证通过"
         return 0
@@ -1141,7 +1203,7 @@ deriveEmail() {
 # _xrayDockerRuntime — 返回 Xray 镜像的 docker-run 命令前缀。
 # 这是任务 3 中预检的运行时路径（不假设宿主机有二进制文件）。
 _xrayDockerRuntime() {
-    printf '%s' "docker run --rm ghcr.io/xtls/xray-core:26.5.9"
+    printf '%s' "docker run --rm ${xrayImage}"
 }
 
 # loadPersistedSummaryIfPresent — 可选地读取并验证 client-summary.txt。
@@ -1597,8 +1659,8 @@ uninstallDockerReality() {
     rm -rf "${dataDir%/}" >/dev/null 2>&1 || true
     echoContent "green" " ---> 删除 Docker Reality 配置目录完成"
 
-    rm -rf /usr/bin/vasmad >/dev/null 2>&1 || true
-    rm -rf /usr/sbin/vasmad >/dev/null 2>&1 || true
+    safeRemoveShortcut /usr/bin/vasmad "${installedScript}"
+    safeRemoveShortcut /usr/sbin/vasmad "${installedScript}"
     echoContent "green" " ---> 卸载快捷方式完成"
 
     if [[ -f "${installedScript}" ]]; then
@@ -1627,9 +1689,9 @@ promptExistingInstallAction() {
     fi
 
     echoContent "skyBlue" ""
-    echoContent green "作者：mack-a"
+    echoContent green "作者：drip7boi/dripvpn"
     echoContent green "当前版本：v0.0.1"
-    echoContent green "Github：https://github.com/mack-a/v2ray-agent"
+    echoContent green "Github：https://github.com/drip7boi/dripvpn"
     echoContent green "描述：八合一docker版"
     if [[ ${hasConfig} -ne 0 && ${hasContainer} -ne 0 ]]; then
         echoContent "skyBlue" "─── 未检测到现有 Docker Reality 安装 ─────────────────────"
@@ -2284,7 +2346,7 @@ EOF
 # startContainer — 验证配置，删除已有容器，并重建（任务 5）
 # 使用 dataDir 下的配置；在 generateConfig 之后或直接在 --start-only 模式下调用。
 startContainer() {
-    local xrayImage="ghcr.io/xtls/xray-core:26.5.9"
+    local image="${xrayImage}"
     local containerName="v2ray-agent-docker"
 
     # 去除末尾斜杠，使路径拼接一致
@@ -2301,13 +2363,13 @@ startContainer() {
 
     # --- 使用目录挂载验证配置 ---
     echoContent "white" "正在拉取 Xray 镜像 ${xrayImage}"
-    docker pull "${xrayImage}" >/dev/null 2>&1 || true
+    ensureImageAvailable "${image}" || exit 1
 
     echoContent "white" "正在使用 Xray 镜像验证配置（目录挂载方式）..."
     if ! docker run --rm \
         --user root \
         -v "${dataDir}:/usr/local/etc/xray:ro" \
-        "${xrayImage}" \
+        "${image}" \
         run -test -c /usr/local/etc/xray/config.json; then
         echoContent "red" "Xray 配置验证失败 — 容器将不会启动"
         exit 1
@@ -2353,9 +2415,16 @@ startContainer() {
         --name "${containerName}" \
         --restart unless-stopped \
         --user root \
+        --cap-drop=ALL \
+        --cap-add=NET_BIND_SERVICE \
+        --security-opt no-new-privileges:true \
+        --pids-limit 256 \
+        --ulimit nofile=1048576:1048576 \
+        --log-opt max-size=10m \
+        --log-opt max-file=3 \
         "${portArgs[@]}" \
         -v "${dataDir}:/usr/local/etc/xray:ro" \
-        "${xrayImage}" \
+        "${image}" \
         run -c /usr/local/etc/xray/config.json; then
         echoContent "red" "启动容器 ${containerName} 失败"
         exit 1
@@ -2445,6 +2514,7 @@ showClientInfo() {
 # ---------------------------------------------------------------------------
 main() {
     parseCli "$@"
+    validateImageReference
 
     if [[ "${generateOnly}" == "1" && "${startOnly}" == "1" ]]; then
         echoContent "red" "--generate-only 与 --start-only 互斥，不能同时使用"

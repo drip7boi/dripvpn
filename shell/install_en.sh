@@ -42,7 +42,19 @@ checkCentosSELinux() {
     fi
 }
 checkSystem() {
-    if [[ -n $(find /etc -name "redhat-release") ]] || grep </proc/version -q -i "centos"; then
+    if [[ -r "/etc/os-release" ]] && grep -Eq '^ID="?amzn"?' /etc/os-release; then
+        release="amazon"
+        if command -v dnf >/dev/null 2>&1; then
+            installType='dnf -y install'
+            removeType='dnf -y remove'
+            upgrade='dnf -y makecache'
+        else
+            installType='yum -y install'
+            removeType='yum -y remove'
+            upgrade='yum -y makecache'
+        fi
+        checkCentosSELinux
+    elif [[ -n $(find /etc -name "redhat-release") ]] || grep </proc/version -q -i "centos"; then
         mkdir -p /etc/yum.repos.d
 
         if [[ -f "/etc/centos-release" ]]; then
@@ -506,9 +518,9 @@ getPublicIP() {
         echo "${currentHost}"
     else
         local currentIP=
-        currentIP=$(curl -s "-${type}" http://www.cloudflare.com/cdn-cgi/trace | grep "ip" | awk -F "[=]" '{print $2}')
+        currentIP=$(curl -fsS --max-time 10 "-${type}" https://www.cloudflare.com/cdn-cgi/trace | grep "ip" | awk -F "[=]" '{print $2}')
         if [[ -z "${currentIP}" && -z "$1" ]]; then
-            currentIP=$(curl -s "-6" http://www.cloudflare.com/cdn-cgi/trace | grep "ip" | awk -F "[=]" '{print $2}')
+            currentIP=$(curl -fsS --max-time 10 "-6" https://www.cloudflare.com/cdn-cgi/trace | grep "ip" | awk -F "[=]" '{print $2}')
         fi
         echo "${currentIP}"
     fi
@@ -783,7 +795,7 @@ installTools() {
     echoContent green " ---> Check and install updates [The new machine will be very slow. If there is no response for a long time, please stop it manually and then execute it again]"
 
     ${upgrade} >/etc/v2ray-agent/install.log 2>&1
-    if grep <"/etc/v2ray-agent/install.log" -q "changed"; then
+    if [[ -n "${updateReleaseInfoChange}" ]] && grep <"/etc/v2ray-agent/install.log" -q "changed"; then
         ${updateReleaseInfoChange} >/dev/null 2>&1
     fi
 
@@ -866,7 +878,7 @@ installTools() {
         echoContent green " ---> Install dig"
         if echo "${installType} " | grep -q -w "apt"; then
             ${installType} dnsutils >/dev/null 2>&1
-        elif echo "${installType} " | grep -q -w "yum"; then
+        elif echo "${installType} " | grep -Eq "yum|dnf"; then
             ${installType} bind-utils >/dev/null 2>&1
         fi
     fi
@@ -1670,7 +1682,7 @@ nginxBlog() {
         if [[ "${nginxBlogInstallStatus}" == "y" ]]; then
             rm -rf "${nginxStaticPath}"
             randomNum=$((RANDOM % 6 + 1))
-            wget -q -P "${nginxStaticPath}" https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip >/dev/null
+wget -q -P "${nginxStaticPath}" https://raw.githubusercontent.com/drip7boi/dripvpn/master/fodder/blog/unable/html${randomNum}.zip >/dev/null
             unzip -o "${nginxStaticPath}html${randomNum}.zip" -d "${nginxStaticPath}" >/dev/null
             rm -f "${nginxStaticPath}html${randomNum}.zip*"
             echoContent green " ---> Added fake site successfully"
@@ -1678,7 +1690,7 @@ nginxBlog() {
     else
         randomNum=$((RANDOM % 6 + 1))
         rm -rf "${nginxStaticPath}"
-        wget -q -P "${nginxStaticPath}" https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${randomNum}.zip >/dev/null
+wget -q -P "${nginxStaticPath}" https://raw.githubusercontent.com/drip7boi/dripvpn/master/fodder/blog/unable/html${randomNum}.zip >/dev/null
         unzip -o "${nginxStaticPath}html${randomNum}.zip" -d "${nginxStaticPath}" >/dev/null
         rm -f "${nginxStaticPath}html${randomNum}.zip*"
         echoContent green " ---> Added fake site successfully"
@@ -4565,7 +4577,7 @@ updateNginxBlog() {
     if [[ "${selectInstallNginxBlogType}" =~ ^[1-9]$ ]]; then
         rm -rf "${nginxStaticPath}"
 
-        wget -q -P "${nginxStaticPath}" "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/fodder/blog/unable/html${selectInstallNginxBlogType}.zip" >/dev/null
+wget -q -P "${nginxStaticPath}" "https://raw.githubusercontent.com/drip7boi/dripvpn/master/fodder/blog/unable/html${selectInstallNginxBlogType}.zip" >/dev/null
 
         unzip -o "${nginxStaticPath}html${selectInstallNginxBlogType}.zip" -d "${nginxStaticPath}" >/dev/null
         rm -f "${nginxStaticPath}html${selectInstallNginxBlogType}.zip*"
@@ -5198,9 +5210,9 @@ updateV2RayAgent() {
     echoContent skyBlue "\nProgress$1/${totalProgress}: Update v2ray-agent script"
     rm -rf /etc/v2ray-agent/install.sh
     # if wget --help | grep -q show-progress; then
-    wget -c -q "${wgetShowProgressStatus}" -P /etc/v2ray-agent/ -N --no-check-certificate "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/install.sh"
+wget -c -q "${wgetShowProgressStatus}" -P /etc/v2ray-agent/ -N "https://raw.githubusercontent.com/drip7boi/dripvpn/master/install.sh"
     #else
-    # wget -c -q -P /etc/v2ray-agent/ -N --no-check-certificate "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/install.sh"
+# wget -c -q -P /etc/v2ray-agent/ -N "https://raw.githubusercontent.com/drip7boi/dripvpn/master/install.sh"
     #fi
 
     sudo chmod 700 /etc/v2ray-agent/install.sh
@@ -5211,7 +5223,7 @@ updateV2RayAgent() {
     echoContent yellow " ---> Please manually execute [vasma] to open the script"
     echoContent green " ---> Current version: ${version}\n"
     echoContent yellow "If the update fails, please manually execute the following command\n"
-    echoContent skyBlue "wget -P /root -N --no-check-certificate https://raw.githubusercontent.com/mack-a/v2ray-agent/master/install.sh && chmod 700 /root/install.sh && /root/install.sh"
+echoContent skyBlue "wget -P /root -N https://raw.githubusercontent.com/drip7boi/dripvpn/master/install.sh && chmod 700 /root/install.sh && /root/install.sh"
     echo
     exit 0
 }
@@ -5241,7 +5253,7 @@ bbrInstall() {
     echoContent red "================================================== ==============="
     read -r -p "Please select:" installBBRStatus
     if [[ "${installBBRStatus}" == "1" ]]; then
-        wget -N --no-check-certificate "https://raw.githubusercontent.com/ylx2016/Linux-NetSpeed/master/tcp.sh" && chmod +x tcp.sh && ./tcp.sh
+        wget -N "https://github.com/ylx2016/Linux-NetSpeed/raw/master/tcpx.sh" && chmod +x tcpx.sh && ./tcpx.sh
     else
         menu
     fi
@@ -5364,7 +5376,7 @@ aliasInstall() {
 
 # Check ipv6, ipv4
 checkIPv6() {
-    currentIPv6IP=$(curl -s -6 http://www.cloudflare.com/cdn-cgi/trace | grep "ip" | cut -d "=" -f 2)
+    currentIPv6IP=$(curl -fsS -6 https://www.cloudflare.com/cdn-cgi/trace | grep "ip" | cut -d "=" -f 2)
 
     if [[ -z "${currentIPv6IP}" ]]; then
         echoContent red " ---> does not support ipv6"
@@ -8094,7 +8106,7 @@ menu() {
     echoContent red "\n================================================ ================="
     echoContent green "Author: mack-a"
     echoContent green "Current version: v3.5.13"
-    echoContent green "Github: https://github.com/mack-a/v2ray-agent"
+echoContent green "Github: https://github.com/drip7boi/dripvpn"
     echoContent green "Description: 8-in-1 coexistence script\c"
     showInstallStatus
     checkWgetShowProgress

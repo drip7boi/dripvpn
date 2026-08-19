@@ -28,7 +28,7 @@ Xray-core/sing-box 一键脚本快速安装
 ### 安装脚本版
 
 ```
-wget -P /root -N --no-check-certificate "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/install.sh" && chmod 700 /root/install.sh && /root/install.sh
+wget -P /root -N "https://raw.githubusercontent.com/drip7boi/dripvpn/master/install.sh" && chmod 700 /root/install.sh && /root/install.sh
 ```
 
 ### 使用
@@ -41,12 +41,22 @@ vasma
 
 ### 安装Docker版
 ```
-wget -P /root -N --no-check-certificate "https://raw.githubusercontent.com/mack-a/v2ray-agent/master/shell/docker_reality.sh" && chmod 700 /root/docker_reality.sh && /root/docker_reality.sh
+wget -P /root -N "https://raw.githubusercontent.com/drip7boi/dripvpn/master/shell/docker_reality.sh" && chmod 700 /root/docker_reality.sh && /root/docker_reality.sh
 ```
 
 ### 使用 
 
 * [Docker Reality 使用说明](https://www.v2ray-agent.com/archives/019e1b57-92b3-70ab-8919-cdf8c0bb4fe9)
+
+### AWS EC2 部署
+
+AWS EC2 的预检、依赖安装、Docker 启动和可回滚的主机调优见 [AWS EC2 节点部署建议](documents/aws.md)。快速预检：
+
+```bash
+bash shell/aws_node.sh --check --node-port 443 --node-protocol tcp
+```
+
+该脚本不会调用 AWS API，也不会自动修改 Security Group；请只放行实际使用的节点端口。
  
 安装后，运行以下命令可再次打开管理菜单:
 
@@ -70,7 +80,7 @@ vasmad
 
 *   **Telegram:** [频道](https://t.me/v2rayAgentChannel) | [群组](https://t.me/technologyshare)
 *   **网站:** [官网](https://www.v2ray-agent.com/) | [备用](https://www.592083.xyz/)
-*   **反馈:** [提交 issue](https://github.com/mack-a/v2ray-agent/issues)
+*   **反馈:** [提交 issue](https://github.com/drip7boi/dripvpn/issues)
 *   **X:** [链接](https://x.com/v2rayagent)
 
 ## 捐赠

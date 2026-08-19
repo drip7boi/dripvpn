@@ -38,7 +38,19 @@ echoColor(){
 # 选择系统执行工具
 checkSystem(){
 
-	if [[ ! -z `find /etc -name "redhat-release"` ]] || [[ ! -z `cat /proc/version | grep -i "centos" | grep -v grep ` ]] || [[ ! -z `cat /proc/version | grep -i "red hat" | grep -v grep ` ]] || [[ ! -z `cat /proc/version | grep -i "redhat" | grep -v grep ` ]]
+	if [[ -r "/etc/os-release" ]] && grep -Eq '^ID="?amzn"?' /etc/os-release
+	then
+		release="amazon"
+		if command -v dnf >/dev/null 2>&1; then
+			installType='dnf -y install'
+			removeType='dnf -y remove'
+			upgrade="dnf -y makecache"
+		else
+			installType='yum -y install'
+			removeType='yum -y remove'
+			upgrade="yum update -y"
+		fi
+	elif [[ ! -z `find /etc -name "redhat-release"` ]] || [[ ! -z `cat /proc/version | grep -i "centos" | grep -v grep ` ]] || [[ ! -z `cat /proc/version | grep -i "red hat" | grep -v grep ` ]] || [[ ! -z `cat /proc/version | grep -i "redhat" | grep -v grep ` ]]
 	then
 		release="centos"
 		installType='yum -y install'
@@ -184,7 +196,7 @@ init(){
     echoColor green "   8.证书默认ec-256"
     echoColor green "   9.下个版本会加入通配符证书生成[todo]"
     echoColor green "   10.可以生成多个不同域名的证书[包含子域名]，具体速率请查看[https://letsencrypt.org/zh-cn/docs/rate-limits/]"
-    echoColor green "   11.兼容Centos、Ubuntu、Debian"
+	echoColor green "   11.兼容Amazon Linux、Centos、Ubuntu、Debian"
     echoColor green "   12.Github[https://github.com/mack-a]"
     echoColor red "=============================="
     echoColor yellow "请输入[y]执行脚本，[任意]结束:"
